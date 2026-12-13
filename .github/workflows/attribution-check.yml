@@ -1,0 +1,49 @@
+name: Attribution check
+
+# Blocks a pull request if its title, description or any of its commits
+# carry AI tool attribution (co-author trailers, session links, footers).
+#
+# pull_request_target runs this file as it is on the main branch, so a pull
+# request cannot switch the check off by editing it. Nothing from the pull
+# request is checked out or run: it only reads text through the API.
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  no-attribution:
+    name: no-attribution
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check title, description and commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+
+          pattern='claude\.ai/code|claude-session:|co-authored-by:.*(claude|anthropic)|noreply@anthropic\.com|generated (with|by) \[?claude code|claude-projects-attribution|^[[:space:]>*_]*requested by[[:space:]]|^(author|committer): claude <'
+
+          gh api "repos/$REPO/pulls/$PR" \
+            --jq '"title: " + .title, (.body // "")' > pr.txt
+          gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" \
+            --jq '.[] | "=== commit \(.sha[0:7])",
+                        "author: \(.commit.author.name) <\(.commit.author.email)>",
+                        "committer: \(.commit.committer.name) <\(.commit.committer.email)>",
+                        .commit.message' > commits.txt
+
+          if grep -inE "$pattern" pr.txt commits.txt > hits.txt; then
+            echo "Found attribution that must be removed before merging:"
+            cat hits.txt
+            echo
+            echo "pr.txt is the title and description, commits.txt the commits."
+            echo "Edit the description, or reword the commits and force-push."
+            echo "::error::Attribution found in this pull request"
+            exit 1
+          fi
+          echo "No attribution found."
